@@ -17,8 +17,9 @@ enum {
 };
 
 // Hardware stick deadzone parameters passed to Joystick::SetCalibration(0x600e01b4).
-// Tuned from stadiaRemote community values: 3.5% inner, 1.5% outer (vs stock 12.5% / 5.0%).
-#define STADIA_STICK_INNER_DEADZONE_BITS 0x3d0f5c29u // 0.035f
+// Tuned to 5.0% inner, 1.5% outer (vs stock 12.5% / 5.0%) to absorb natural
+// potentiometer centering tolerance without hurting responsiveness.
+#define STADIA_STICK_INNER_DEADZONE_BITS 0x3d4ccccdu // 0.050f
 #define STADIA_STICK_OUTER_DEADZONE_BITS 0x3c75c28fu // 0.015f
 
 typedef struct {
