@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""Build bruce_pvt_xbox (XInput + BLE + 1000 Hz + rumble fix) from the official image.
+"""Build bruce_pvt_xbox from the official bruce_pvt_a_prod_signed.bin image.
 
-The only input is the unmodified PVT retail image
-``bruce_pvt_a_prod_signed.bin``; everything else is compiled from the five files
-next to this script.
-
+Usage:
     pip install -r requirements.txt
     python3 build.py bruce_pvt_a_prod_signed.bin [output.bin]
-
-Result must be exactly 1,050,984 bytes with SHA-256
-    e2d681121fd9248c2c34e7948f93a96b48249fa1e744552a4885272a04a82c72
 """
 from __future__ import annotations
 
@@ -30,13 +24,16 @@ RUMBLE_SHA256 = "a665b6c68d2535bebd4bd33e80141811675e1773f371cabd8c10246c036293d
 STOCK_HEADSET_SHA256 = "00b03a6f9b82b9e05bb4a142299357072f9c560b16e216dad37802ce7fb23872"
 
 FLASH_BASE = 0x60040000
-PAYLOAD_ADDRESS = 0x6013D5A8
-PAYLOAD_LIMIT = 0x840
-METADATA_OFFSET = 0xFF000          # IVT + CSF + signature, must stay untouched
+PAYLOAD_ADDRESS = 0x60141000
+PAYLOAD_LIMIT = 0x8000
+METADATA_OFFSET = 0xFF000          # IVT + BootData + CSF + signature tail, stay untouched
 SERIES_MAP_ADDRESS = 0x6011E59E
-RUMBLE_PROPERTY_OFFSET = 0xCB28C   # step 1: GATT Write-Without-Response bit
+RUMBLE_PROPERTY_OFFSET = 0xCB28C   # GATT 0x2A4D output property byte
+CTRL_PT_PROPERTY_ADDRESS = 0x6010B22C    # GATT 0x2A4C HID Control Point property byte
+PROTO_MODE_PROPERTY_ADDRESS = 0x6010B31C # GATT 0x2A4E Protocol Mode property byte
 
-ENTRY_TABLE = struct.Struct("<8I")
+ENTRY_TABLE = struct.Struct("<9I")
+
 
 # ----------------------------------------------------------------- step 1
 def apply_rumble_fix(image: bytes) -> bytes:
@@ -114,14 +111,15 @@ def build(base: bytes, payload: bytes, series_map: bytes) -> bytes:
     size = (len(payload) + 3) & ~3
     if len(payload) <= ENTRY_TABLE.size or size > PAYLOAD_LIMIT:
         raise ValueError(f"Payload is {len(payload)} bytes, limit is {PAYLOAD_LIMIT:#x}")
+    entries = ENTRY_TABLE.unpack_from(payload)
     (usb_send, usb_receive, usb_event, ble_send, ble_receive,
-     ble_report_map, usb_init, poll_period) = ENTRY_TABLE.unpack_from(payload)
-    for entry in (usb_send, usb_receive, usb_event, ble_send, ble_receive,
-                  ble_report_map, usb_init, poll_period):
+     ble_report_map, usb_init, poll_period, stick_cal) = entries
+    for entry in entries:
         if not (entry & 1 and PAYLOAD_ADDRESS + ENTRY_TABLE.size <= entry
                 < PAYLOAD_ADDRESS + len(payload)):
             raise ValueError(f"Invalid Thumb callback address {entry:#x}")
 
+    base_len = len(base)
     image = bytearray(rumble)
 
     def write(address: int, data: bytes) -> None:
@@ -131,23 +129,26 @@ def build(base: bytes, payload: bytes, series_map: bytes) -> bytes:
             raise ValueError(f"Address {address:#x} is outside the image")
         image[offset:end] = data
 
+    def write_byte(address: int, before: int, after: int) -> None:
+        offset = address - FLASH_BASE
+        if image[offset] != before:
+            raise ValueError(f"Unexpected source byte at {address:#x}: {image[offset]:#x}")
+        image[offset] = after
+
     def write_word(address: int, before: int, after: int) -> None:
         offset = address - FLASH_BASE
         if struct.unpack_from("<I", image, offset)[0] != before:
             raise ValueError(f"Unexpected source word at {address:#x}")
         struct.pack_into("<I", image, offset, after)
 
-    # Payload goes into a flash hole that the stock image leaves zeroed.
-    offset = PAYLOAD_ADDRESS - FLASH_BASE
-    if any(image[offset:offset + size]):
-        raise ValueError("Payload region is not empty")
-    image[offset:offset + len(payload)] = payload
-
-    # Move the zero-initialiser ranges so startup does not wipe the payload.
-    write_word(0x600405F4, PAYLOAD_ADDRESS, PAYLOAD_ADDRESS + size)
-    write_word(0x600405F8, 0x20002740, 0x20002740 + size)
-    write_word(0x60040608, 0x20002740, 0x20002740 + size)
+    # Zero-initialise just past the 32-byte alignment word at 0x2002a824 for report_buffers.
     write_word(0x6004061C, 0x2002A824, 0x2002A828)
+
+    # HOGP GATT compliance fixes for iOS & reconnect stability:
+    # - 0x2A4C HID Control Point needs Write Without Response (0x08 -> 0x0C)
+    # - 0x2A4E Protocol Mode needs Write Without Response (0x0A -> 0x0E)
+    write_byte(CTRL_PT_PROPERTY_ADDRESS, 0x08, 0x0C)
+    write_byte(PROTO_MODE_PROPERTY_ADDRESS, 0x0A, 0x0E)
 
     # BLE report map replaces the stock USB headset descriptor.
     map_offset = SERIES_MAP_ADDRESS - FLASH_BASE
@@ -155,6 +156,15 @@ def build(base: bytes, payload: bytes, series_map: bytes) -> bytes:
     if hashlib.sha256(stock).hexdigest() != STOCK_HEADSET_SHA256:
         raise ValueError("Unexpected stock descriptor at the report-map address")
     write(SERIES_MAP_ADDRESS, series_map)
+
+    # Append .payload past the untouched IVT/CSF tail (0x60141000).
+    payload_offset = PAYLOAD_ADDRESS - FLASH_BASE
+    if payload_offset < base_len:
+        raise ValueError("Payload offset overlaps stock image")
+    image.extend(b"\x00" * (payload_offset - base_len))
+    image.extend(payload)
+    if len(image) & 3:
+        image.extend(b"\x00" * (4 - (len(image) & 3)))
 
     # Redirect the entry points.
     write_word(0x6004C480, 0x600D0E17, usb_send)
@@ -166,6 +176,8 @@ def build(base: bytes, payload: bytes, series_map: bytes) -> bytes:
                thumb_bl(0x60060F90, usb_init))
     write_word(0x60076588, thumb_bl(0x60076588, 0x60076439),
                thumb_bl(0x60076588, poll_period))
+    write_word(0x60059274, thumb_bl(0x60059274, 0x600E01B5),
+               thumb_bl(0x60059274, stick_cal))
     # Tail branch keeps the original return address of the Report Map event.
     write(0x600DF4F0, struct.pack("<I", thumb_bl(0x600DF4F0, ble_report_map) & ~0x40000000))
 
@@ -174,7 +186,7 @@ def build(base: bytes, payload: bytes, series_map: bytes) -> bytes:
     write(0x6012639B, bytes.fromhex("03020101"))      # OUT report 3, IN report 1
     write(0x60126561, bytes.fromhex("025e04130b0905"))  # Xbox PnP ID
 
-    if bytes(image[METADATA_OFFSET:]) != base[METADATA_OFFSET:]:
+    if bytes(image[METADATA_OFFSET:base_len]) != base[METADATA_OFFSET:]:
         raise AssertionError("IVT / CSF / signature region changed")
     return bytes(image)
 

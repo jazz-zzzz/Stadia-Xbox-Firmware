@@ -1,12 +1,12 @@
 # 固件源码
 
-`bruce_pvt_xbox` 的完整可编译源码。
+`bruce_pvt_xbox` 的完整可编译源码（支持在 Windows / Linux 上直接交叉编译）。
 
 刷入步骤见上一级目录的 [README](../README.md)。
 
 ## 环境
 
-Linux，Python 3.10 以上。
+Windows 或 Linux，Python 3.10 以上。
 
 ```bash
 python3 -m venv .venv
@@ -34,38 +34,30 @@ pip install -r requirements.txt
 python3 build.py ../StadiaController-main/stadiatool/data/bruce_pvt_a_prod_signed.bin
 ```
 
-输出：
+Windows 下可使用 `py -3 src/build.py StadiaController-main/stadiatool/data/bruce_pvt_a_prod_signed.bin`。产物路径也可以自己指定，加第二个参数即可：`build.py <base.bin> <out.bin>`。
 
+## 单元测试（纯协议/状态机）
+
+```bash
+python -m ziglang cc -Wall -Wextra -Werror -Isrc src/stadia_xinput.c src/test_firmware.c -o src/.build/test_firmware
+./src/.build/test_firmware
 ```
-payload 2092 B, report map 283 B
-wrote   bruce_pvt_xbox.EXPERIMENTAL-INVALID-SIGNATURE.bin (1050984 bytes)
-sha256  e2d681121fd9248c2c34e7948f93a96b48249fa1e744552a4885272a04a82c72
-```
-
-哈希对上就说明产物和已实测的镜像一致。
-
-产物路径也可以自己指定，加第二个参数即可：`python3 build.py <base.bin> <out.bin>`。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
-| `build.py` | 构建脚本：交叉编译 + 打补丁，一步出镜像 |
-| `bruce_direct.c` | 变体主体。USB / BLE 收发钩子，档位切换与记忆 |
-| `stadia_xinput.c` | 协议转换。HID ↔ 20 字节 XUSB、HID ↔ 16 字节 Series、震动回译 |
-| `stadia_xinput.h` | 报告布局、档位表、公共声明 |
-| `bruce_direct.ld` | 连接脚本。payload 落在 `0x6013D5A8`，段首是 8 项回调表 |
+| `build.py` | 构建脚本：交叉编译 + HOGP GATT 修复 + 函数跳转补丁 + 扩展 Flash 追加 |
+| `bruce_direct.c` | 固件钩子主体：1000Hz XUSB / 原厂 HID 切换、BLE 收发、10ms 服务定时器、摇杆校准钩子 |
+| `stadia_xinput.c` | 纯协议与状态机：XUSB 编码、`Assistant + X` 热键、BLE 震动时序、Xbox 360 LED 序列 |
+| `stadia_xinput.h` | 报告布局、状态机结构、摇杆死区常量与公共声明 |
+| `bruce_direct.ld` | 连接脚本：`.payload` 位于原镜像尾部之后的 Flash 扩展区 `0x60141000`（上限 `0x8000` = 32 KB），段首为 9 项回调表 |
 | `series_report_map.h` | 283 字节 Xbox Series HID 报告映射 |
+| `test_firmware.c` | 主机端 C 单元测试，验证编码、热键、BLE 震动状态机与 LED 序列逻辑 |
 | `requirements.txt` | 依赖 |
 
-`build.py` 里固化了镜像布局：payload 位置与上限 `0x840`、签名区 `0xFF000`、以及所有需要改写的函数指针地址。这些值改错会生成跑不起来的镜像，脚本对每处源字节都做了校验，不匹配就抛异常。
-
-## 动了代码会怎样
-
-改 C 源码后重新构建，哈希会变，这是正常的。改之前建议先跑一次确认基线，产物哈希应当是 `e2d68112…`。
-
-payload 有 `0x840` 字节上限，超出时链接脚本的 `ASSERT` 会直接让编译失败。
+`build.py` 将扩展代码追加在未改动签名的 `0x6013F000..0x60140968` 区域之后的 `0x60141000`（仍在 MPU 16 MB Flash XIP 与 Thumb `BL` ±16 MB 可达范围内），同时对所有原始字节与入口地址做了严格校验，不匹配即报错。
 
 ## 注意
 
-产物的 HAB 签名是失效的（内容被改过）。只有在已经烧掉 `FIELD_RETURN` eFuse 的手柄上才能启动，否则刷进去也开不了机。
+产物的 HAB 签名是失效的（内容与长度被改过）。只有在已经烧掉 `FIELD_RETURN` eFuse 的手柄上才能启动，否则刷进去也开不了机。

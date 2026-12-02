@@ -6,9 +6,12 @@
 
 | 特性 | 说明 |
 |---|---|
-| **Xbox 兼容** | 有线走 XUSB（`045E:028E`），蓝牙走 Xbox Series HID。Windows 自带驱动直接认，无需第三方驱动或 Steam Input。按键、摇杆、扳机、双马达沿用原厂采样。 |
-| **蓝牙震动修复** | 原厂固件蓝牙下完全无震动（Windows / Android / iOS 都一样）。修复后无线震动恢复，与有线一致。 |
-| **1000Hz 回报率** | 有线可切 250 / 500 / 1000 Hz，`Stadia + 方向键上/下` 切换，震动强弱提示档位，关机后保留。 |
+| **Xbox 兼容** | 有线默认走 XUSB（`045E:028E`，锁定 **1000 Hz**），蓝牙走 Xbox Series HID（`045E:0B13`，Capture 映射为 Share）。 |
+| **有线模式热切换** | **`Assistant + X`** 热切换有线 **XUSB ↔ 原厂 HID（`18D1:9400`）**，记忆在设置区；原厂模式可用于 `stadiatool.py info` 等工具。 |
+| **蓝牙震动完整修复** | 完整支持 Xbox Series BLE 8 字节震动报告的 `enable_mask`、主马达 + 扳机震动混音、`duration`、`start_delay` 与 `loop` 时序（10 秒安全上限）。 |
+| **Xbox 360 LED 灯环映射** | 响应 XUSB `0x01 0x03` LED 控制包，在 Stadia 实体灯环上映射开关、Player 1–4 指示、闪烁与呼吸动画，并与模式切换反馈同步。 |
+| **底层死区收紧** | 在原厂摇杆校准入口将过大的默认蓝牙死区（12.5% 内 / 5.0% 外）收紧至 **3.5% 内死区 / 1.5% 外死区**，有线与蓝牙同步生效。 |
+| **BLE HOGP 兼容修复** | 为 GATT 特征 `0x2A4C`（HID Control Point）与 `0x2A4E`（Protocol Mode）同步补充 `Write Without Response`（`0x04`）属性，配合 `0x2A4D` 修复提升 Windows / iOS 兼容性。 |
 
 前提：PVT 量产机，序列号非 `91`–`94` 开头。刷写会永久烧掉签名熔丝，不可逆；原厂固件可随时刷回。
 
@@ -42,9 +45,9 @@
 
 # 操作
 
-> **只能在 Linux 上运行，不能在 Windows 上运行，macOS 未测试。**
+> **固件开发与编译在 Windows / Linux 均可直接运行**；**刷写阶段**需借助 Linux 环境（Windows 主机上可使用 Ubuntu 虚拟机开启 USB 直通，或 Ubuntu Live U 盘；WSL2 需额外配置 `usbipd` 且稳定性不如完整虚拟机）。
 
-环境：Linux，命令按 Ubuntu/Debian 写，其他发行版换包管理器。
+环境（刷写端 Linux）：按 Ubuntu/Debian 举例，其他发行版换包管理器。
 
 ## 1. 安装依赖
 
@@ -218,9 +221,11 @@ lsusb | grep 045e
 
 | 组合键 | 作用 |
 |---|---|
-| `Stadia + 方向键上/下` | USB 回报率 250 / 500 / 1000 Hz，震动强弱提示 |
+| **`Assistant + X`**（有线模式） | 热切换有线 **XUSB（1000 Hz） ↔ 原厂 HID（`18d1:9400`）**，震动（1 次 XUSB / 2 次 HID）+ 灯环闪烁提示，关机后保留 |
+| **`Assistant + Capture`（长按 6 秒）** | 原厂硬件复位：清空内置蓝牙绑定记录（升级固件或换平台后若频繁重连断连建议执行一次，同时在电脑/手机侧删除旧配对） |
 
-档位写入设置区，关机后保留。
+> 有线 XUSB 默认已锁定 **1000 Hz**（1 ms），移除了多档回报率热点快捷键，避免触发 Xbox Game Bar。
+> 蓝牙模式下可直接在系统里看 Xbox 手柄电量；有线 XUSB 受 Xbox 360 协议限制无系统电量显示。
 
 ## 9. 回滚
 
@@ -244,8 +249,8 @@ eFuse 已烧也不影响启动。
 | `Device not in OEM mode` | 手柄处于 SDP 模式，先断电回正常模式 |
 | `Not in SDP mode` | 上一步解锁后设备已复位，重新按四键进 SDP |
 | `Not in flashloader` | 漏了 `flashloader` 步骤，或中途设备重置 |
-| 刷完不识别 | 拔线等 5 秒再插；换 USB 口和线；确认刷的是 `bruce_pvt_xbox` |
-| 蓝牙连上没反应 | 删旧配对重新配对 |
+| 刷完不识别 | 拔线等 5 秒再插；换 USB 口和线；确认刷的是 `bruce_pvt_xbox`；若处在原厂 HID 模式，按 **`Assistant + X`** 切回 XUSB |
+| 蓝牙连上没反应 / 重连频繁断连 / iOS 异常 | 在系统蓝牙设置中**删除所有旧配对**，并长按手柄 **`Assistant + Capture` 约 6 秒**清空手柄端旧配对数据库后再重新配对 |
 
 ## 相关文件
 
